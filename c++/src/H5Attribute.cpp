@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include "H5Include.h"
 #include "H5Exception.h"
@@ -35,6 +36,21 @@
 namespace H5 {
 using std::cerr;
 using std::endl;
+
+namespace {
+void
+free_vlen_strings(std::vector<char *> &strgs, H5MM_free_t free_func, void *free_info)
+{
+    for (size_t i = 0; i < strgs.size(); i++)
+        if (strgs[i] != NULL) {
+            if (free_func != NULL)
+                free_func(strgs[i], free_info);
+            else
+                free(strgs[i]);
+            strgs[i] = NULL;
+        }
+}
+} // namespace
 
 class H5Object; // forward declaration for UserData4Aiterate
 
@@ -525,19 +541,47 @@ Attribute::p_read_fixed_len(const DataType &mem_type, H5std_string &strg) const
 void
 Attribute::p_read_variable_len(const DataType &mem_type, H5std_string &strg) const
 {
-    // Prepare and call C API to read attribute.
-    char *strg_C;
+    // H5Aread writes one pointer per element of the attribute's dataspace,
+    // so size the buffer to that dataspace.
+    hid_t space_id = H5Aget_space(id);
+    if (space_id < 0)
+        throw AttributeIException("Attribute::read", "H5Aget_space failed");
+    hssize_t num_slots = H5Sget_simple_extent_npoints(space_id);
+    H5Sclose(space_id);
+    if (num_slots < 0)
+        throw AttributeIException("Attribute::read", "H5Sget_simple_extent_npoints failed");
 
-    // Read attribute, no allocation for variable-len string; C library will
-    herr_t ret_value = H5Aread(id, mem_type.getId(), &strg_C);
+    // H5Aread allocates with the default transfer property list
+    H5MM_free_t free_func = NULL;
+    void       *free_info = NULL;
+    if (H5Pget_vlen_mem_manager(H5P_DATASET_XFER_DEFAULT, NULL, NULL, &free_func, &free_info) < 0)
+        throw AttributeIException("Attribute::read", "H5Pget_vlen_mem_manager failed");
+
+    // Slots the read does not write stay null, as do nil elements.
+    std::vector<char *> strg_C(num_slots > 0 ? static_cast<size_t>(num_slots) : 1, NULL);
+
+    herr_t ret_value = H5Aread(id, mem_type.getId(), strg_C.data());
 
     if (ret_value < 0) {
         throw AttributeIException("Attribute::read", "H5Aread failed");
     }
 
-    // Get string from the C char* and release resource allocated by C API
-    strg = strg_C;
-    free(strg_C);
+    // Get string from the first non-null element and release every buffer
+    // allocated by the C API
+    H5std_string result;
+    try {
+        for (size_t i = 0; i < strg_C.size(); i++)
+            if (strg_C[i] != NULL) {
+                result = strg_C[i];
+                break;
+            }
+    }
+    catch (...) {
+        free_vlen_strings(strg_C, free_func, free_info);
+        throw;
+    }
+    free_vlen_strings(strg_C, free_func, free_info);
+    strg.swap(result);
 }
 
 #ifndef DOXYGEN_SHOULD_SKIP_THIS
