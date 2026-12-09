@@ -63,6 +63,23 @@ else ()
 endif ()
 set_target_properties (cpp_testhdf5 PROPERTIES FOLDER test/cpp)
 
+# Standalone spec for variable-length string reads of an empty selection or a
+# nil element. Fails until DataSet::read and Attribute::read are fixed.
+add_executable (cpp_vlstr_empty_nil ${HDF5_CPP_TEST_SOURCE_DIR}/tvlstr_empty_nil.cpp)
+target_include_directories (cpp_vlstr_empty_nil PRIVATE "${HDF5_SRC_INCLUDE_DIRS};${HDF5_SRC_BINARY_DIR};${HDF5_TEST_BINARY_DIR};$<$<BOOL:${HDF5_ENABLE_PARALLEL}>:${MPI_C_INCLUDE_DIRS}>")
+target_compile_options(cpp_vlstr_empty_nil PRIVATE "${HDF5_CMAKE_CXX_FLAGS}")
+target_compile_definitions(cpp_vlstr_empty_nil
+    PRIVATE "$<$<BOOL:${HDF5_ENABLE_PARALLEL}>:MPICH_SKIP_MPICXX;MPICH_IGNORE_CXX_SEEK>"
+)
+if (NOT BUILD_SHARED_LIBS)
+  TARGET_C_PROPERTIES (cpp_vlstr_empty_nil STATIC)
+  target_link_libraries (cpp_vlstr_empty_nil PRIVATE ${HDF5_CPP_LIB_TARGET} ${HDF5_LIB_TARGET})
+else ()
+  TARGET_C_PROPERTIES (cpp_vlstr_empty_nil SHARED)
+  target_link_libraries (cpp_vlstr_empty_nil PRIVATE ${HDF5_CPP_LIBSH_TARGET} ${HDF5_LIBSH_TARGET})
+endif ()
+set_target_properties (cpp_vlstr_empty_nil PROPERTIES FOLDER test/cpp)
+
 #-----------------------------------------------------------------------------
 # Add Target to clang-format
 #-----------------------------------------------------------------------------

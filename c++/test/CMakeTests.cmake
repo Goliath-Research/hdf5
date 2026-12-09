@@ -34,6 +34,23 @@ endif ()
 set_tests_properties (CPP_testhdf5 PROPERTIES
     WORKING_DIRECTORY ${PROJECT_BINARY_DIR}
 )
+
+if (HDF5_ENABLE_USING_MEMCHECKER)
+  add_test (NAME CPP_vlstr_empty_nil COMMAND $<TARGET_FILE:cpp_vlstr_empty_nil>)
+else ()
+  add_test (NAME CPP_vlstr_empty_nil COMMAND "${CMAKE_COMMAND}"
+      -D "TEST_PROGRAM=$<TARGET_FILE:cpp_vlstr_empty_nil>"
+      -D "TEST_ARGS:STRING="
+      -D "TEST_EXPECT=0"
+      -D "TEST_SKIP_COMPARE=TRUE"
+      -D "TEST_OUTPUT=cpp_vlstr_empty_nil.txt"
+      -D "TEST_FOLDER=${PROJECT_BINARY_DIR}"
+      -P "${HDF_RESOURCES_DIR}/runTest.cmake"
+  )
+endif ()
+set_tests_properties (CPP_vlstr_empty_nil PROPERTIES
+    WORKING_DIRECTORY ${PROJECT_BINARY_DIR}
+)
 if ("CPP_testhdf5" MATCHES "${HDF5_DISABLE_TESTS_REGEX}")
   set_tests_properties (CPP_testhdf5 PROPERTIES DISABLED true)
 endif ()
