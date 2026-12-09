@@ -247,49 +247,62 @@ h5sget_select_hyper_blocklist_c(hid_t_f *space_id, hsize_t_f *startblock, hsize_
                                 hsize_t_f *buf)
 /******/
 {
-    int     ret_value = -1;
-    hid_t   c_space_id;
-    hsize_t c_num_blocks;
-
-    hsize_t i;
-    int     j, k, m, n;
-    int     rank;
-    hsize_t c_startblock, *c_buf;
+    hid_t    c_space_id;
+    hsize_t  c_num_blocks;
+    hsize_t  c_startblock;
+    hsize_t  c_avail_blocks;
+    hssize_t c_total_blocks;
+    hsize_t *c_buf;
+    size_t   coords_per_block;
+    size_t   b, n;
+    int      rank;
+    int      corner, k;
 
     c_space_id   = (hid_t)*space_id;
     c_num_blocks = (hsize_t)*num_blocks;
+    c_startblock = (hsize_t)*startblock;
 
     rank = H5Sget_simple_extent_ndims(c_space_id);
     if (rank < 0)
-        return ret_value;
-    c_startblock = (hsize_t)*startblock;
+        return -1;
 
-    c_buf = (hsize_t *)malloc(sizeof(hsize_t) * (size_t)(c_num_blocks * 2 * (hsize_t)rank));
-    if (!c_buf)
-        return ret_value;
+    /* Each block is a start and an end coordinate, each of rank values */
+    coords_per_block = 2 * (size_t)rank;
+    if (coords_per_block > 0 && c_num_blocks > (hsize_t)(SIZE_MAX / sizeof(hsize_t) / coords_per_block))
+        return -1;
 
-    ret_value = H5Sget_select_hyper_blocklist(c_space_id, c_startblock, c_num_blocks, c_buf);
+    /* Only copy the blocks the library will actually return */
+    if ((c_total_blocks = H5Sget_select_hyper_nblocks(c_space_id)) < 0)
+        return -1;
+    c_avail_blocks = (hsize_t)c_total_blocks > c_startblock ? (hsize_t)c_total_blocks - c_startblock : 0;
+    if (c_num_blocks > c_avail_blocks)
+        c_num_blocks = c_avail_blocks;
+    if (c_num_blocks == 0 || coords_per_block == 0)
+        return 0;
+
+    if (NULL == (c_buf = (hsize_t *)calloc((size_t)c_num_blocks * coords_per_block, sizeof(hsize_t))))
+        return -1;
+
+    if (H5Sget_select_hyper_blocklist(c_space_id, c_startblock, c_num_blocks, c_buf) < 0) {
+        free(c_buf);
+        return -1;
+    }
 
     /*
-     * Transpose dimension arrays because of C-FORTRAN storage order and add 1
+     * Reverse each corner's coordinates because of C-FORTRAN storage order and add 1
      */
     n = 0;
-    m = 0;
-    for (i = 0; i < c_num_blocks; i++) {
-        for (j = 0; j < rank; j++) {
-            for (k = 0; k < rank; k++) {
-                int t  = (m + rank - k - 1);
-                buf[n] = (hsize_t_f)c_buf[t] + 1;
-                n      = n + 1;
-            }
-            m = m + rank;
+    for (b = 0; b < (size_t)c_num_blocks; b++) {
+        for (corner = 0; corner < 2; corner++) {
+            const hsize_t *c_corner = c_buf + (b * 2 + (size_t)corner) * (size_t)rank;
+
+            for (k = rank - 1; k >= 0; k--)
+                buf[n++] = (hsize_t_f)c_corner[k] + 1;
         }
     }
 
     free(c_buf);
-    if (ret_value >= 0)
-        ret_value = 0;
-    return ret_value;
+    return 0;
 }
 
 /****if* H5Sf/h5sget_select_bounds_c
@@ -364,45 +377,56 @@ int_f
 h5sget_select_elem_pointlist_c(hid_t_f *space_id, hsize_t_f *startpoint, hsize_t_f *numpoints, hsize_t_f *buf)
 /******/
 {
-    int     ret_value = -1;
-    hid_t   c_space_id;
-    hsize_t c_num_points;
-    hsize_t c_startpoint, *c_buf;
-    hsize_t i, i1;
-    int     rank;
-    int     j, i2;
+    hid_t    c_space_id;
+    hsize_t  c_num_points;
+    hsize_t  c_startpoint;
+    hsize_t  c_avail_points;
+    hssize_t c_total_points;
+    hsize_t *c_buf;
+    size_t   i, n;
+    int      rank;
+    int      j;
 
     c_space_id   = (hid_t)*space_id;
     c_num_points = (hsize_t)*numpoints;
+    c_startpoint = (hsize_t)*startpoint;
 
     rank = H5Sget_simple_extent_ndims(c_space_id);
     if (rank < 0)
-        return ret_value;
+        return -1;
 
-    c_startpoint = (hsize_t)*startpoint;
-    c_buf        = (hsize_t *)malloc(sizeof(hsize_t) * (size_t)(c_num_points * (hsize_t)rank));
-    if (!c_buf)
-        return ret_value;
-    ret_value = H5Sget_select_elem_pointlist(c_space_id, c_startpoint, c_num_points, c_buf);
+    if (rank > 0 && c_num_points > (hsize_t)(SIZE_MAX / sizeof(hsize_t) / (size_t)rank))
+        return -1;
+
+    /* Only copy the points the library will actually return */
+    if ((c_total_points = H5Sget_select_elem_npoints(c_space_id)) < 0)
+        return -1;
+    c_avail_points = (hsize_t)c_total_points > c_startpoint ? (hsize_t)c_total_points - c_startpoint : 0;
+    if (c_num_points > c_avail_points)
+        c_num_points = c_avail_points;
+    if (c_num_points == 0 || rank == 0)
+        return 0;
+
+    if (NULL == (c_buf = (hsize_t *)calloc((size_t)c_num_points * (size_t)rank, sizeof(hsize_t))))
+        return -1;
+
+    if (H5Sget_select_elem_pointlist(c_space_id, c_startpoint, c_num_points, c_buf) < 0) {
+        free(c_buf);
+        return -1;
+    }
 
     /* re-arrange the return buffer to account for Fortran ordering of 2D arrays */
     /* and add 1 to account for array's starting at one in Fortran */
-    i2 = 0;
-    for (i = 0; i < c_num_points; i++) {
-        i1 = (hsize_t)rank * (i + 1);
-        for (j = 0; j < rank; j++) {
-            buf[i2] = (hsize_t_f)(c_buf[i1 - 1] + 1);
-            i2      = i2 + 1;
-            i1      = i1 - 1;
-        }
+    n = 0;
+    for (i = 0; i < (size_t)c_num_points; i++) {
+        const hsize_t *c_point = c_buf + i * (size_t)rank;
+
+        for (j = rank - 1; j >= 0; j--)
+            buf[n++] = (hsize_t_f)c_point[j] + 1;
     }
 
-    if (ret_value >= 0)
-        ret_value = 0;
-
     free(c_buf);
-
-    return ret_value;
+    return 0;
 }
 
 /****if* H5Sf/h5sselect_all_c
