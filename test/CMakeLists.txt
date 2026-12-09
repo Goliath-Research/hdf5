@@ -405,6 +405,7 @@ set (H5_TESTS
     external_env
     efc
     links
+    external_link_unterminated
     unlink
     twriteorder
     big
@@ -879,6 +880,12 @@ endif ()
 
 if (HDF5_TEST_SERIAL)
   include (CMakeTests.cmake)
+  if (TARGET external_link_unterminated)
+    set_tests_properties (H5TEST-external_link_unterminated PROPERTIES
+        ENVIRONMENT "srcdir=${HDF5_TEST_BINARY_DIR}/H5TEST;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1:abort_on_error=1"
+        WORKING_DIRECTORY ${HDF5_TEST_BINARY_DIR}/H5TEST
+    )
+  endif ()
 endif ()
 
 if (HDF5_TEST_API)
