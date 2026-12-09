@@ -20,6 +20,69 @@
 
 #include "H5f90.h"
 
+/*
+ * Resolves the dataspaces for an H5Dread/H5Dwrite on dset_id that uses an
+ * internal buffer of count elements. H5S_ALL and H5S_BLOCK are turned into
+ * real dataspaces and caller dataspaces are copied, so the selection checked
+ * here is the one used for the I/O. A read requires the memory extent to be
+ * exactly count elements, all selected, so every buffer slot is filled. A
+ * write requires the memory extent to fit in count elements. The caller must
+ * close *mem_out and *file_out.
+ */
+static herr_t
+h5d_fortran_bind_spaces(hid_t dset_id, hid_t mem_space_id, hid_t file_space_id, hsize_t count,
+                        hbool_t is_read, hid_t *mem_out, hid_t *file_out)
+{
+    hid_t    file_space = H5I_INVALID_HID;
+    hid_t    mem_space  = H5I_INVALID_HID;
+    hssize_t file_npoints, mem_extent, mem_npoints;
+
+    if (file_space_id == H5S_ALL)
+        file_space = H5Dget_space(dset_id);
+    else if (file_space_id != H5S_BLOCK && file_space_id != H5S_PLIST)
+        file_space = H5Scopy(file_space_id);
+    if (file_space < 0)
+        goto error;
+    if ((file_npoints = H5Sget_select_npoints(file_space)) < 0)
+        goto error;
+
+    if (mem_space_id == H5S_ALL)
+        mem_space = H5Scopy(file_space);
+    else if (mem_space_id == H5S_BLOCK) {
+        hsize_t block = (hsize_t)file_npoints;
+
+        mem_space = H5Screate_simple(1, &block, NULL);
+    }
+    else if (mem_space_id != H5S_PLIST)
+        mem_space = H5Scopy(mem_space_id);
+    if (mem_space < 0)
+        goto error;
+    if ((mem_extent = H5Sget_simple_extent_npoints(mem_space)) < 0)
+        goto error;
+    if ((mem_npoints = H5Sget_select_npoints(mem_space)) < 0)
+        goto error;
+
+    if (mem_npoints != file_npoints)
+        goto error;
+    if (is_read) {
+        if ((hsize_t)mem_extent != count || (hsize_t)mem_npoints != count)
+            goto error;
+    }
+    else if ((hsize_t)mem_extent > count)
+        goto error;
+
+    *mem_out  = mem_space;
+    *file_out = file_space;
+    return 0;
+
+error:
+    if (mem_space >= 0)
+        H5Sclose(mem_space);
+    if (file_space >= 0)
+        H5Sclose(file_space);
+    return -1;
+}
+
 /****if* H5Df/h5dwrite_ref_reg_c
  * NAME
  *  h5dwrite_ref_reg_c
@@ -50,36 +113,43 @@ h5dwrite_ref_reg_c(hid_t_f *dset_id, hid_t_f *mem_type_id, hid_t_f *mem_space_id
     hid_t            c_file_space_id;
     hid_t            c_xfer_prp;
     hdset_reg_ref_t *buf_c = NULL;
-    unsigned int     i, n;
+    hsize_t          i, n;
 
-    n = (unsigned int)*dims;
+    n = (hsize_t)*dims;
     /*
      * Define transfer property
      */
     c_xfer_prp = (hid_t)*xfer_prp;
 
+    c_dset_id     = (hid_t)*dset_id;
+    c_mem_type_id = (hid_t)*mem_type_id;
+    if (h5d_fortran_bind_spaces(c_dset_id, (hid_t)*mem_space_id, (hid_t)*file_space_id, n, false,
+                                &c_mem_space_id, &c_file_space_id) < 0)
+        return ret_value;
+
     /*
      * Allocate temporary buffer and copy references from Fortran.
      */
-    buf_c = (hdset_reg_ref_t *)malloc(sizeof(hdset_reg_ref_t) * n);
+    buf_c = (hdset_reg_ref_t *)malloc(sizeof(hdset_reg_ref_t) * (size_t)n);
     if (buf_c != NULL) {
         for (i = 0; i < n; i++) {
             memcpy(&buf_c[i], buf, H5R_DSET_REG_REF_BUF_SIZE);
             buf = buf + REF_REG_BUF_LEN_F;
         }
     }
-    else
+    else {
+        H5Sclose(c_mem_space_id);
+        H5Sclose(c_file_space_id);
         return ret_value;
+    }
 
     /*
      * Call H5Dwrite function.
      */
-    c_dset_id       = (hid_t)*dset_id;
-    c_mem_type_id   = (hid_t)*mem_type_id;
-    c_mem_space_id  = (hid_t)*mem_space_id;
-    c_file_space_id = (hid_t)*file_space_id;
-    ret             = H5Dwrite(c_dset_id, c_mem_type_id, c_mem_space_id, c_file_space_id, c_xfer_prp, buf_c);
+    ret = H5Dwrite(c_dset_id, c_mem_type_id, c_mem_space_id, c_file_space_id, c_xfer_prp, buf_c);
     free(buf_c);
+    H5Sclose(c_mem_space_id);
+    H5Sclose(c_file_space_id);
     if (ret < 0)
         return ret_value;
     ret_value = 0;
@@ -123,6 +193,12 @@ h5dread_ref_reg_c(hid_t_f *dset_id, hid_t_f *mem_type_id, hid_t_f *mem_space_id,
      */
     c_xfer_prp = (hid_t)*xfer_prp;
 
+    c_dset_id     = (hid_t)*dset_id;
+    c_mem_type_id = (hid_t)*mem_type_id;
+    if (h5d_fortran_bind_spaces(c_dset_id, (hid_t)*mem_space_id, (hid_t)*file_space_id, n, true,
+                                &c_mem_space_id, &c_file_space_id) < 0)
+        return ret_value;
+
     /*
      * Allocate temporary buffer.
      */
@@ -131,10 +207,6 @@ h5dread_ref_reg_c(hid_t_f *dset_id, hid_t_f *mem_type_id, hid_t_f *mem_space_id,
         /*
          * Call H5Dread function.
          */
-        c_dset_id       = (hid_t)*dset_id;
-        c_mem_type_id   = (hid_t)*mem_type_id;
-        c_mem_space_id  = (hid_t)*mem_space_id;
-        c_file_space_id = (hid_t)*file_space_id;
         ret = H5Dread(c_dset_id, c_mem_type_id, c_mem_space_id, c_file_space_id, c_xfer_prp, buf_c);
         if (ret >= 0) {
             for (i = 0; i < n; i++) {
@@ -145,6 +217,8 @@ h5dread_ref_reg_c(hid_t_f *dset_id, hid_t_f *mem_type_id, hid_t_f *mem_space_id,
         if (buf_c != NULL)
             free(buf_c);
     }
+    H5Sclose(c_mem_space_id);
+    H5Sclose(c_file_space_id);
     if (ret < 0)
         return ret_value;
     ret_value = 0;
@@ -276,9 +350,11 @@ h5dvlen_get_max_len_c(hid_t_f *dset_id, hid_t_f *type_id, hid_t_f *space_id, siz
     hid_t    c_type_id;
     hid_t    c_space_id;
     hvl_t   *c_buf;
-    int      i;
+    hssize_t i;
     hssize_t num_elem;
     herr_t   status;
+    hid_t    c_mem_space;
+    hid_t    c_file_space;
 
     c_dset_id  = (hid_t)*dset_id;
     c_type_id  = (hid_t)*type_id;
@@ -287,11 +363,14 @@ h5dvlen_get_max_len_c(hid_t_f *dset_id, hid_t_f *type_id, hid_t_f *space_id, siz
     num_elem = H5Sget_select_npoints(c_space_id);
     if (num_elem < 0)
         return ret_value;
+    if (h5d_fortran_bind_spaces(c_dset_id, H5S_BLOCK, c_space_id, (hsize_t)num_elem, true, &c_mem_space,
+                                &c_file_space) < 0)
+        return ret_value;
 
     c_buf = (hvl_t *)malloc(sizeof(hvl_t) * (size_t)num_elem);
     if (c_buf == NULL)
-        return ret_value;
-    status = H5Dread(c_dset_id, c_type_id, H5S_ALL, c_space_id, H5P_DEFAULT, c_buf);
+        goto DONE;
+    status = H5Dread(c_dset_id, c_type_id, c_mem_space, c_file_space, H5P_DEFAULT, c_buf);
     if (status < 0)
         goto DONE;
 
@@ -299,12 +378,14 @@ h5dvlen_get_max_len_c(hid_t_f *dset_id, hid_t_f *type_id, hid_t_f *space_id, siz
     for (i = 0; i < num_elem; i++)
         c_len = H5_MAX(c_len, c_buf[i].len);
     *len = (size_t_f)c_len;
-    H5Treclaim(c_type_id, c_space_id, H5P_DEFAULT, c_buf);
+    H5Treclaim(c_type_id, c_mem_space, H5P_DEFAULT, c_buf);
     ret_value = 0;
 
 DONE:
 
     free(c_buf);
+    H5Sclose(c_mem_space);
+    H5Sclose(c_file_space);
     return ret_value;
 }
 /****if* H5Df/h5dwrite_vl_integer_c
@@ -350,15 +431,16 @@ h5dwrite_vl_integer_c(hid_t_f *dset_id, hid_t_f *mem_type_id, hid_t_f *mem_space
     max_len  = (size_t)dims[0];
     num_elem = (hsize_t)dims[1];
 
-    c_dset_id       = (hid_t)*dset_id;
-    c_mem_type_id   = (hid_t)*mem_type_id;
-    c_mem_space_id  = (hid_t)*mem_space_id;
-    c_file_space_id = (hid_t)*file_space_id;
-    c_xfer_prp      = (hid_t)*xfer_prp;
+    c_dset_id     = (hid_t)*dset_id;
+    c_mem_type_id = (hid_t)*mem_type_id;
+    c_xfer_prp    = (hid_t)*xfer_prp;
+    if (h5d_fortran_bind_spaces(c_dset_id, (hid_t)*mem_space_id, (hid_t)*file_space_id, num_elem, false,
+                                &c_mem_space_id, &c_file_space_id) < 0)
+        return ret_value;
 
     c_buf = (hvl_t *)malloc((size_t)num_elem * sizeof(hvl_t));
     if (c_buf == NULL)
-        return ret_value;
+        goto DONE;
     tmp = (int_f *)buf;
     for (i = 0; i < num_elem; i++) {
         c_buf[i].len = (size_t)len[i];
@@ -375,6 +457,8 @@ h5dwrite_vl_integer_c(hid_t_f *dset_id, hid_t_f *mem_type_id, hid_t_f *mem_space
     ret_value = 0;
 DONE:
     free(c_buf);
+    H5Sclose(c_mem_space_id);
+    H5Sclose(c_file_space_id);
     return ret_value;
 }
 
@@ -418,20 +502,19 @@ h5dread_vl_integer_c(hid_t_f *dset_id, hid_t_f *mem_type_id, hid_t_f *mem_space_
     hsize_t  i;
     hssize_t num_elem;
 
-    c_dset_id       = (hid_t)*dset_id;
-    c_mem_type_id   = (hid_t)*mem_type_id;
-    c_mem_space_id  = (hid_t)*mem_space_id;
-    c_file_space_id = (hid_t)*file_space_id;
-    c_xfer_prp      = (hid_t)*xfer_prp;
+    c_dset_id     = (hid_t)*dset_id;
+    c_mem_type_id = (hid_t)*mem_type_id;
+    c_xfer_prp    = (hid_t)*xfer_prp;
 
     max_len  = (size_t)dims[0];
-    num_elem = H5Sget_select_npoints(c_mem_space_id);
-    if (num_elem != (hssize_t)dims[1])
+    num_elem = (hssize_t)dims[1];
+    if (h5d_fortran_bind_spaces(c_dset_id, (hid_t)*mem_space_id, (hid_t)*file_space_id, (hsize_t)num_elem,
+                                true, &c_mem_space_id, &c_file_space_id) < 0)
         return ret_value;
 
     c_buf = (hvl_t *)malloc((size_t)num_elem * sizeof(hvl_t));
     if (c_buf == NULL)
-        return ret_value;
+        goto DONE;
     /*
      * Call H5Dread function.
      */
@@ -439,13 +522,17 @@ h5dread_vl_integer_c(hid_t_f *dset_id, hid_t_f *mem_type_id, hid_t_f *mem_space_
     if (status < 0)
         goto DONE;
     for (i = 0; i < (hsize_t)num_elem; i++) {
-        len[i] = (size_t_f)c_buf[i].len;
-        memcpy(&buf[i * max_len], c_buf[i].p, c_buf[i].len * sizeof(int_f));
+        size_t elem_len = H5_MIN(c_buf[i].len, max_len);
+
+        len[i] = (size_t_f)elem_len;
+        memcpy(&buf[i * max_len], c_buf[i].p, elem_len * sizeof(int_f));
     }
     H5Treclaim(c_mem_type_id, c_mem_space_id, H5P_DEFAULT, c_buf);
     ret_value = 0;
 DONE:
     free(c_buf);
+    H5Sclose(c_mem_space_id);
+    H5Sclose(c_file_space_id);
     return ret_value;
 }
 
@@ -491,31 +578,33 @@ h5dwrite_vl_string_c(hid_t_f *dset_id, hid_t_f *mem_type_id, hid_t_f *mem_space_
     max_len  = (size_t)dims[0];
     num_elem = (hsize_t)dims[1];
 
-    c_dset_id       = (hid_t)*dset_id;
-    c_mem_type_id   = (hid_t)*mem_type_id;
-    c_mem_space_id  = (hid_t)*mem_space_id;
-    c_file_space_id = (hid_t)*file_space_id;
-    c_xfer_prp      = (hid_t)*xfer_prp;
+    c_dset_id     = (hid_t)*dset_id;
+    c_mem_type_id = (hid_t)*mem_type_id;
+    c_xfer_prp    = (hid_t)*xfer_prp;
+    if (h5d_fortran_bind_spaces(c_dset_id, (hid_t)*mem_space_id, (hid_t)*file_space_id, num_elem, false,
+                                &c_mem_space_id, &c_file_space_id) < 0)
+        return ret_value;
 
     /*
      * Allocate arra of character pointers
      */
-    c_buf = (char **)malloc((size_t)num_elem * sizeof(char *));
+    tmp   = NULL;
+    c_buf = (char **)calloc((size_t)num_elem, sizeof(char *));
     if (c_buf == NULL)
-        return ret_value;
+        goto DONE;
 
     /* Copy data to long C string */
     tmp = (char *)HD5f2cstring(buf, (size_t)(max_len * num_elem));
-    if (tmp == NULL) {
-        free(c_buf);
-        return ret_value;
-    }
+    if (tmp == NULL)
+        goto DONE;
     /*
      * Move data from temporary buffer
      */
     tmp_p = tmp;
     for (i = 0; i < num_elem; i++) {
         c_buf[i] = (char *)malloc((size_t)len[i] + 1);
+        if (c_buf[i] == NULL)
+            goto DONE;
         memcpy(c_buf[i], tmp_p, (size_t)len[i]);
         c_buf[i][len[i]] = '\0';
         tmp_p            = tmp_p + max_len;
@@ -530,9 +619,13 @@ h5dwrite_vl_string_c(hid_t_f *dset_id, hid_t_f *mem_type_id, hid_t_f *mem_space_
         goto DONE;
     ret_value = 0;
 DONE:
-    H5Treclaim(c_mem_type_id, c_mem_space_id, H5P_DEFAULT, c_buf);
+    if (c_buf != NULL)
+        for (i = 0; i < num_elem; i++)
+            free(c_buf[i]);
     free(c_buf);
     free(tmp);
+    H5Sclose(c_mem_space_id);
+    H5Sclose(c_file_space_id);
     return ret_value;
 }
 /****if* H5Df/h5dread_vl_string_c
@@ -577,43 +670,52 @@ h5dread_vl_string_c(hid_t_f *dset_id, hid_t_f *mem_type_id, hid_t_f *mem_space_i
     max_len  = (size_t)dims[0];
     num_elem = (hsize_t)dims[1];
 
-    c_dset_id       = (hid_t)*dset_id;
-    c_mem_type_id   = (hid_t)*mem_type_id;
-    c_mem_space_id  = (hid_t)*mem_space_id;
-    c_file_space_id = (hid_t)*file_space_id;
-    c_xfer_prp      = (hid_t)*xfer_prp;
+    c_dset_id     = (hid_t)*dset_id;
+    c_mem_type_id = (hid_t)*mem_type_id;
+    c_xfer_prp    = (hid_t)*xfer_prp;
+    if (h5d_fortran_bind_spaces(c_dset_id, (hid_t)*mem_space_id, (hid_t)*file_space_id, num_elem, true,
+                                &c_mem_space_id, &c_file_space_id) < 0)
+        return ret_value;
 
     /*
      * Allocate array of character pointers
      */
+    tmp   = NULL;
     c_buf = (char **)malloc((size_t)num_elem * sizeof(char *));
     if (c_buf == NULL)
-        return ret_value;
+        goto DONE;
 
     /*
      * Call H5Dread function.
      */
     status = H5Dread(c_dset_id, c_mem_type_id, c_mem_space_id, c_file_space_id, c_xfer_prp, c_buf);
-    if (status < 0) {
-        free(c_buf);
-        return ret_value;
-    }
+    if (status < 0)
+        goto DONE;
     /* Copy data to long C string */
-    tmp   = (char *)malloc((size_t)(max_len * num_elem) + 1);
+    tmp = (char *)malloc((size_t)(max_len * num_elem) + 1);
+    if (tmp == NULL)
+        goto RECLAIM;
     tmp_p = tmp;
     for (i = 0; i < max_len * num_elem; i++)
         tmp[i] = ' ';
     tmp[max_len * num_elem] = '\0';
     for (i = 0; i < num_elem; i++) {
-        memcpy(tmp_p, c_buf[i], strlen(c_buf[i]));
-        len[i] = (size_t_f)strlen(c_buf[i]);
+        size_t str_len = c_buf[i] == NULL ? 0 : H5_MIN(strlen(c_buf[i]), max_len);
+
+        if (str_len > 0)
+            memcpy(tmp_p, c_buf[i], str_len);
+        len[i] = (size_t_f)str_len;
         tmp_p  = tmp_p + max_len;
     }
     HD5packFstring(tmp, _fcdtocp(buf), (size_t)(max_len * num_elem));
     ret_value = 0;
+RECLAIM:
     H5Treclaim(c_mem_type_id, c_mem_space_id, H5P_DEFAULT, c_buf);
+DONE:
     free(c_buf);
     free(tmp);
+    H5Sclose(c_mem_space_id);
+    H5Sclose(c_file_space_id);
     return ret_value;
 }
 
@@ -660,15 +762,16 @@ h5dwrite_vl_real_c(hid_t_f *dset_id, hid_t_f *mem_type_id, hid_t_f *mem_space_id
     max_len  = (size_t)dims[0];
     num_elem = (hsize_t)dims[1];
 
-    c_dset_id       = (hid_t)*dset_id;
-    c_mem_type_id   = (hid_t)*mem_type_id;
-    c_mem_space_id  = (hid_t)*mem_space_id;
-    c_file_space_id = (hid_t)*file_space_id;
-    c_xfer_prp      = (hid_t)*xfer_prp;
+    c_dset_id     = (hid_t)*dset_id;
+    c_mem_type_id = (hid_t)*mem_type_id;
+    c_xfer_prp    = (hid_t)*xfer_prp;
+    if (h5d_fortran_bind_spaces(c_dset_id, (hid_t)*mem_space_id, (hid_t)*file_space_id, num_elem, false,
+                                &c_mem_space_id, &c_file_space_id) < 0)
+        return ret_value;
 
     c_buf = (hvl_t *)malloc((size_t)num_elem * sizeof(hvl_t));
     if (c_buf == NULL)
-        return ret_value;
+        goto DONE;
     tmp = (real_f *)buf;
     for (i = 0; i < num_elem; i++) {
         c_buf[i].len = (size_t)len[i];
@@ -685,6 +788,8 @@ h5dwrite_vl_real_c(hid_t_f *dset_id, hid_t_f *mem_type_id, hid_t_f *mem_space_id
     ret_value = 0;
 DONE:
     free(c_buf);
+    H5Sclose(c_mem_space_id);
+    H5Sclose(c_file_space_id);
     return ret_value;
 }
 
@@ -728,20 +833,19 @@ h5dread_vl_real_c(hid_t_f *dset_id, hid_t_f *mem_type_id, hid_t_f *mem_space_id,
     hsize_t  i;
     hssize_t num_elem;
 
-    c_dset_id       = (hid_t)*dset_id;
-    c_mem_type_id   = (hid_t)*mem_type_id;
-    c_mem_space_id  = (hid_t)*mem_space_id;
-    c_file_space_id = (hid_t)*file_space_id;
-    c_xfer_prp      = (hid_t)*xfer_prp;
+    c_dset_id     = (hid_t)*dset_id;
+    c_mem_type_id = (hid_t)*mem_type_id;
+    c_xfer_prp    = (hid_t)*xfer_prp;
 
     max_len  = (size_t)dims[0];
-    num_elem = H5Sget_select_npoints(c_mem_space_id);
-    if (num_elem != (hssize_t)dims[1])
+    num_elem = (hssize_t)dims[1];
+    if (h5d_fortran_bind_spaces(c_dset_id, (hid_t)*mem_space_id, (hid_t)*file_space_id, (hsize_t)num_elem,
+                                true, &c_mem_space_id, &c_file_space_id) < 0)
         return ret_value;
 
     c_buf = (hvl_t *)malloc((size_t)num_elem * sizeof(hvl_t));
     if (c_buf == NULL)
-        return ret_value;
+        goto DONE;
     /*
      * Call H5Dread function.
      */
@@ -749,14 +853,18 @@ h5dread_vl_real_c(hid_t_f *dset_id, hid_t_f *mem_type_id, hid_t_f *mem_space_id,
     if (status < 0)
         goto DONE;
     for (i = 0; i < (hsize_t)num_elem; i++) {
-        len[i] = (size_t_f)c_buf[i].len;
-        memcpy(&buf[i * max_len], c_buf[i].p, c_buf[i].len * sizeof(real_f));
+        size_t elem_len = H5_MIN(c_buf[i].len, max_len);
+
+        len[i] = (size_t_f)elem_len;
+        memcpy(&buf[i * max_len], c_buf[i].p, elem_len * sizeof(real_f));
     }
 
     H5Treclaim(c_mem_type_id, c_mem_space_id, H5P_DEFAULT, c_buf);
     ret_value = 0;
 DONE:
     free(c_buf);
+    H5Sclose(c_mem_space_id);
+    H5Sclose(c_file_space_id);
     return ret_value;
 }
 
