@@ -173,6 +173,22 @@ if ("FORTRAN_vol_connector" MATCHES "${HDF5_DISABLE_TESTS_REGEX}")
   set_tests_properties (FORTRAN_vol_connector PROPERTIES DISABLED true)
 endif ()
 
+#-- Adding test for tH5Dregref_count
+# Fails until region and object reference reads and writes refuse a selection
+# larger than the caller array. AddressSanitizer must be enabled: a transfer
+# that overruns the temporary buffer and then returns an error is still a failure.
+add_test (
+    NAME FORTRAN_tH5Dregref_count
+    COMMAND $<TARGET_FILE:tH5Dregref_count>
+)
+set_tests_properties (FORTRAN_tH5Dregref_count PROPERTIES
+    WORKING_DIRECTORY ${PROJECT_BINARY_DIR}
+    ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1:abort_on_error=1:detect_leaks=0"
+)
+if ("FORTRAN_tH5Dregref_count" MATCHES "${HDF5_DISABLE_TESTS_REGEX}")
+  set_tests_properties (FORTRAN_tH5Dregref_count PROPERTIES DISABLED true)
+endif ()
+
 #-- Adding test for fflush1
 add_test (
     NAME FORTRAN_flush1-clear-objects

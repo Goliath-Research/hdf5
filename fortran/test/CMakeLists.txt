@@ -465,6 +465,37 @@ else ()
   add_dependencies (vol_connector ${HDF5_F90_TEST_LIBSH_TARGET})
 endif ()
 
+#-- Adding test for tH5Dregref_count
+# Caller element count versus the dataset selection for region and object references.
+add_executable (tH5Dregref_count tH5Dregref_count.F90)
+target_compile_options (tH5Dregref_count
+    PRIVATE
+        "${HDF5_CMAKE_Fortran_FLAGS}"
+        "$<$<STREQUAL:x${CMAKE_Fortran_SIMULATE_ID},xMSVC>:${WIN_COMPILE_FLAGS}>"
+)
+if (MSVC)
+  set_property (TARGET tH5Dregref_count PROPERTY LINK_FLAGS "/SUBSYSTEM:CONSOLE ${WIN_LINK_FLAGS}")
+endif ()
+if (NOT BUILD_SHARED_LIBS)
+  target_include_directories (tH5Dregref_count PRIVATE ${CMAKE_Fortran_MODULE_DIRECTORY}/static)
+  target_link_libraries (tH5Dregref_count PRIVATE ${HDF5_F90_LIB_TARGET} ${HDF5_LIB_TARGET} "$<$<PLATFORM_ID:Windows>:ws2_32.lib>")
+  set_target_properties (tH5Dregref_count PROPERTIES
+      LINKER_LANGUAGE Fortran
+      FOLDER test/fortran
+      Fortran_MODULE_DIRECTORY ${CMAKE_Fortran_MODULE_DIRECTORY}/static
+  )
+  add_dependencies (tH5Dregref_count ${HDF5_F90_LIB_TARGET})
+else ()
+  target_include_directories (tH5Dregref_count PRIVATE ${CMAKE_Fortran_MODULE_DIRECTORY}/shared)
+  target_link_libraries (tH5Dregref_count PRIVATE ${HDF5_F90_LIBSH_TARGET} ${HDF5_LIBSH_TARGET} "$<$<PLATFORM_ID:Windows>:ws2_32.lib>")
+  set_target_properties (tH5Dregref_count PROPERTIES
+      LINKER_LANGUAGE Fortran
+      FOLDER test/fortran
+      Fortran_MODULE_DIRECTORY ${CMAKE_Fortran_MODULE_DIRECTORY}/shared
+  )
+  add_dependencies (tH5Dregref_count ${HDF5_F90_LIBSH_TARGET})
+endif ()
+
 if (HDF5_TEST_FORTRAN AND HDF5_TEST_SERIAL)
   include (CMakeTests.cmake)
 endif ()
