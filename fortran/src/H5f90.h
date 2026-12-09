@@ -25,5 +25,6 @@
 #define OBJECT_NAMELEN_DEFAULT_F -1
 
 #define H5_MAX(a, b) (((a) > (b)) ? (a) : (b))
+#define H5_MIN(a, b) (((a) < (b)) ? (a) : (b))
 
 #endif /* H5f90_H */
