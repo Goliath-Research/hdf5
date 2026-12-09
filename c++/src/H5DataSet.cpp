@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include "H5Include.h"
 #include "H5Exception.h"
@@ -37,6 +38,21 @@
 namespace H5 {
 using std::cerr;
 using std::endl;
+
+namespace {
+void
+free_vlen_strings(std::vector<char *> &strgs, H5MM_free_t free_func, void *free_info)
+{
+    for (size_t i = 0; i < strgs.size(); i++)
+        if (strgs[i] != NULL) {
+            if (free_func != NULL)
+                free_func(strgs[i], free_info);
+            else
+                free(strgs[i]);
+            strgs[i] = NULL;
+        }
+}
+} // namespace
 
 //--------------------------------------------------------------------------
 // Function:    DataSet default constructor
@@ -748,19 +764,55 @@ void
 DataSet::p_read_variable_len(const hid_t mem_type_id, const hid_t mem_space_id, const hid_t file_space_id,
                              const hid_t xfer_plist_id, H5std_string &strg) const
 {
-    // Prepare and call C API to read dataset.
-    char *strg_C;
+    // H5Dread writes one pointer per element of the memory dataspace's
+    // selection, at that element's offset in the extent; when mem_space_id
+    // is H5S_ALL the memory dataspace is the file dataspace. Size the buffer
+    // to the whole extent so no write lands outside it.
+    hid_t space_id  = (mem_space_id != H5S_ALL) ? mem_space_id : file_space_id;
+    hid_t own_space = H5I_INVALID_HID;
+    if (space_id == H5S_ALL) {
+        own_space = H5Dget_space(id);
+        if (own_space < 0)
+            throw DataSetIException("DataSet::read", "H5Dget_space failed");
+        space_id = own_space;
+    }
+    hssize_t num_slots = H5Sget_simple_extent_npoints(space_id);
+    if (own_space >= 0)
+        H5Sclose(own_space);
+    if (num_slots < 0)
+        throw DataSetIException("DataSet::read", "H5Sget_simple_extent_npoints failed");
 
-    // Read dataset, no allocation for variable-len string; C library will
-    herr_t ret_value = H5Dread(id, mem_type_id, mem_space_id, file_space_id, xfer_plist_id, &strg_C);
+    H5MM_free_t free_func = NULL;
+    void       *free_info = NULL;
+    hid_t       vlen_plist_id = (xfer_plist_id == H5P_DEFAULT) ? H5P_DATASET_XFER_DEFAULT : xfer_plist_id;
+    if (H5Pget_vlen_mem_manager(vlen_plist_id, NULL, NULL, &free_func, &free_info) < 0)
+        throw DataSetIException("DataSet::read", "H5Pget_vlen_mem_manager failed");
+
+    // Slots the read does not write stay null, as do nil elements.
+    std::vector<char *> strg_C(num_slots > 0 ? static_cast<size_t>(num_slots) : 1, NULL);
+
+    herr_t ret_value = H5Dread(id, mem_type_id, mem_space_id, file_space_id, xfer_plist_id, strg_C.data());
 
     if (ret_value < 0) {
         throw DataSetIException("DataSet::read", "H5Dread failed for variable length string");
     }
 
-    // Get string from the C char* and release resource allocated by C API
-    strg = strg_C;
-    free(strg_C);
+    // Get string from the first non-null element and release every buffer
+    // allocated by the C API
+    H5std_string result;
+    try {
+        for (size_t i = 0; i < strg_C.size(); i++)
+            if (strg_C[i] != NULL) {
+                result = strg_C[i];
+                break;
+            }
+    }
+    catch (...) {
+        free_vlen_strings(strg_C, free_func, free_info);
+        throw;
+    }
+    free_vlen_strings(strg_C, free_func, free_info);
+    strg.swap(result);
 }
 
 #ifndef DOXYGEN_SHOULD_SKIP_THIS
