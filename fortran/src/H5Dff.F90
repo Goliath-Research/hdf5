@@ -1889,6 +1889,21 @@ CONTAINS
     INTEGER(HID_T) :: mem_space_id_default
     INTEGER(HID_T) :: file_space_id_default
     TYPE(C_PTR) :: f_ptr
+    INTERFACE
+       INTEGER FUNCTION h5dwrite_ref_obj_c(dset_id, mem_type_id, &
+            mem_space_id, file_space_id, xfer_prp, buf, dims) &
+            BIND(C,NAME='h5dwrite_ref_obj_c')
+         IMPORT :: HID_T, HSIZE_T, C_PTR
+         IMPLICIT NONE
+         INTEGER(HID_T), INTENT(IN) :: dset_id
+         INTEGER(HID_T), INTENT(IN) :: mem_type_id
+         INTEGER(HID_T) :: mem_space_id
+         INTEGER(HID_T) :: file_space_id
+         INTEGER(HID_T) :: xfer_prp
+         TYPE(C_PTR), VALUE :: buf
+         INTEGER(HSIZE_T), DIMENSION(*) :: dims
+       END FUNCTION h5dwrite_ref_obj_c
+    END INTERFACE
 
     xfer_prp_default = H5P_DEFAULT_F
     mem_space_id_default = H5S_ALL_F
@@ -1899,8 +1914,8 @@ CONTAINS
     IF(PRESENT(file_space_id)) file_space_id_default = file_space_id
     f_ptr = C_LOC(buf(1))
 
-    hdferr = h5dwrite_f_c(dset_id, mem_type_id, mem_space_id_default, &
-         file_space_id_default, xfer_prp_default, f_ptr)
+    hdferr = h5dwrite_ref_obj_c(dset_id, mem_type_id, mem_space_id_default, &
+         file_space_id_default, xfer_prp_default, f_ptr, dims)
 
   END SUBROUTINE h5dwrite_reference_obj
 
@@ -2029,6 +2044,21 @@ CONTAINS
     INTEGER(HID_T) :: mem_space_id_default
     INTEGER(HID_T) :: file_space_id_default
     TYPE(C_PTR) :: f_ptr
+    INTERFACE
+       INTEGER FUNCTION h5dread_ref_obj_c(dset_id, mem_type_id, &
+            mem_space_id, file_space_id, xfer_prp, buf, dims) &
+            BIND(C,NAME='h5dread_ref_obj_c')
+         IMPORT :: HID_T, HSIZE_T, C_PTR
+         IMPLICIT NONE
+         INTEGER(HID_T), INTENT(IN) :: dset_id
+         INTEGER(HID_T), INTENT(IN) :: mem_type_id
+         INTEGER(HID_T) :: mem_space_id
+         INTEGER(HID_T) :: file_space_id
+         INTEGER(HID_T) :: xfer_prp
+         TYPE(C_PTR), VALUE :: buf
+         INTEGER(HSIZE_T), DIMENSION(*) :: dims
+       END FUNCTION h5dread_ref_obj_c
+    END INTERFACE
 
     xfer_prp_default = H5P_DEFAULT_F
     mem_space_id_default = H5S_ALL_F
@@ -2039,8 +2069,8 @@ CONTAINS
     IF(PRESENT(file_space_id)) file_space_id_default = file_space_id
     f_ptr = C_LOC(buf(1))
 
-    hdferr = h5dread_f_c(dset_id, mem_type_id, mem_space_id_default, &
-         file_space_id_default, xfer_prp_default, f_ptr)
+    hdferr = h5dread_ref_obj_c(dset_id, mem_type_id, mem_space_id_default, &
+         file_space_id_default, xfer_prp_default, f_ptr, dims)
 
   END SUBROUTINE h5dread_reference_obj
 
@@ -2097,11 +2127,13 @@ CONTAINS
     hdferr = h5dread_ref_reg_c(dset_id, mem_type_id, mem_space_id_default, &
          file_space_id_default, xfer_prp_default, ref_buf, dims)
 
-    DO j = 1, dims(1)
-       DO i = 1, REF_REG_BUF_LEN
-          buf(j)%ref(i) = ref_buf(REF_REG_BUF_LEN*(j-1) + i)
+    IF (hdferr .EQ. 0) THEN
+       DO j = 1, dims(1)
+          DO i = 1, REF_REG_BUF_LEN
+             buf(j)%ref(i) = ref_buf(REF_REG_BUF_LEN*(j-1) + i)
+          ENDDO
        ENDDO
-    ENDDO
+    ENDIF
     DEALLOCATE(ref_buf)
 
   END SUBROUTINE h5dread_reference_dsetreg
