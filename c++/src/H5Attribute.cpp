@@ -10,6 +10,7 @@
  * help@hdfgroup.org.                                                        *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -37,6 +38,22 @@ using std::cerr;
 using std::endl;
 
 class H5Object; // forward declaration for UserData4Aiterate
+
+namespace {
+// Computes num_elements * type_size, leaving room for a terminating null
+// byte.  Returns false if the result does not fit in a size_t.
+bool
+checked_data_size(hssize_t num_elements, size_t type_size, size_t &data_size)
+{
+    if (num_elements < 0)
+        return false;
+    hsize_t nelmts = static_cast<hsize_t>(num_elements);
+    if (type_size != 0 && nelmts > (static_cast<hsize_t>(SIZE_MAX) - 1) / type_size)
+        return false;
+    data_size = static_cast<size_t>(nelmts * type_size);
+    return true;
+}
+} // namespace
 
 //--------------------------------------------------------------------------
 // Function:    Attribute default constructor
@@ -226,7 +243,10 @@ Attribute::getInMemDataSize() const
     }
 
     // Calculate and return the size of the data
-    size_t data_size = type_size * static_cast<size_t>(num_elements);
+    size_t data_size;
+    if (!checked_data_size(num_elements, type_size, data_size)) {
+        throw AttributeIException(func, "attribute data size does not fit in size_t");
+    }
 
     return data_size;
 }
@@ -492,21 +512,42 @@ void
 Attribute::p_read_fixed_len(const DataType &mem_type, H5std_string &strg) const
 {
     // Only allocate for fixed-len string.
+    const char *func = "Attribute::read";
 
-    // Get the size of the attribute's data
-    size_t attr_size = getInMemDataSize();
+    // H5Aread writes every element of the attribute in the memory datatype,
+    // so size the buffer from that type, not the attribute's own type.
+    size_t type_size = H5Tget_size(mem_type.getId());
+    if (type_size == 0) {
+        throw AttributeIException(func, "H5Tget_size failed");
+    }
+    hid_t space_id = H5Aget_space(id);
+    if (space_id < 0) {
+        throw AttributeIException(func, "H5Aget_space failed");
+    }
+    hssize_t num_elements = H5Sget_simple_extent_npoints(space_id);
+    if (H5Sclose(space_id) < 0) {
+        throw AttributeIException(func, "H5Sclose failed");
+    }
+    size_t attr_size;
+    if (!checked_data_size(num_elements, type_size, attr_size)) {
+        throw AttributeIException(func, "string data size does not fit in size_t");
+    }
 
     // If there is data, allocate buffer and read it.
     if (attr_size > 0) {
-        char  *strg_C    = new char[attr_size + 1];
+        char  *strg_C    = new char[attr_size + 1]();
         herr_t ret_value = H5Aread(id, mem_type.getId(), strg_C);
         if (ret_value < 0) {
             delete[] strg_C; // de-allocate for fixed-len string
-            throw AttributeIException("Attribute::read", "H5Aread failed");
+            throw AttributeIException(func, "H5Aread failed");
         }
-        // Get string from the C char* and release resource allocated locally
-        strg_C[attr_size] = '\0';
-        strg              = strg_C;
+        // Get string from the C char* and release resource allocated locally.
+        // A single string stops at its terminator; an array of strings keeps
+        // every element, as DataSet::read does.
+        if (num_elements == 1)
+            strg = strg_C;
+        else
+            strg = H5std_string(strg_C, attr_size);
         delete[] strg_C;
     }
 }
