@@ -20,6 +20,108 @@
 
 #include "H5f90.h"
 
+/*
+ * Verify that every element selected in the memory dataspace lies within a
+ * buffer of n elements. The memory dataspace extent determines the buffer
+ * layout, so the check uses the last selected offset, not only the count.
+ */
+static herr_t
+h5d_mem_space_fits(hid_t space_id, hsize_t n)
+{
+    hssize_t npoints;
+    int      rank;
+    int      i;
+    hsize_t  dims[H5S_MAX_RANK];
+    hsize_t  start[H5S_MAX_RANK];
+    hsize_t  end[H5S_MAX_RANK];
+    hsize_t  last = 0;
+
+    if ((npoints = H5Sget_select_npoints(space_id)) < 0)
+        return -1;
+    if (npoints == 0)
+        return 0;
+    if ((hsize_t)npoints > n)
+        return -1;
+    if ((rank = H5Sget_simple_extent_ndims(space_id)) < 0 || rank > H5S_MAX_RANK)
+        return -1;
+    if (rank > 0) {
+        if (H5Sget_simple_extent_dims(space_id, dims, NULL) < 0)
+            return -1;
+        if (H5Sget_select_bounds(space_id, start, end) < 0)
+            return -1;
+        for (i = 0; i < rank; i++) {
+            if (end[i] >= dims[i])
+                return -1;
+            if (last > (((hsize_t)-1) - end[i]) / dims[i])
+                return -1;
+            last = last * dims[i] + end[i];
+        }
+    }
+    if (last >= n)
+        return -1;
+    return 0;
+}
+
+/*
+ * Resolve the memory and file dataspaces a reference transfer will use and
+ * check the memory side against a caller buffer of n elements. The resolved
+ * IDs must be passed to H5Dread/H5Dwrite in place of the caller's, so that
+ * H5S_ALL cannot select more elements than were checked. Any IDs created here
+ * are returned in owned[] and must be closed with h5d_ref_spaces_close.
+ */
+static herr_t
+h5d_ref_spaces_bind(hid_t dset_id, hid_t mem_space_id, hid_t file_space_id, hsize_t n, hid_t *mspace,
+                    hid_t *fspace, hid_t owned[2])
+{
+    hssize_t npoints;
+    hsize_t  block_dim;
+
+    owned[0] = H5I_INVALID_HID;
+    owned[1] = H5I_INVALID_HID;
+
+    *fspace = file_space_id;
+    if (file_space_id == H5S_ALL) {
+        if ((owned[0] = H5Dget_space(dset_id)) < 0)
+            goto error;
+        *fspace = owned[0];
+    }
+
+    if (mem_space_id == H5S_ALL)
+        *mspace = *fspace;
+    else if (mem_space_id == H5S_BLOCK) {
+        if ((npoints = H5Sget_select_npoints(*fspace)) < 0)
+            goto error;
+        block_dim = (hsize_t)npoints;
+        if ((owned[1] = H5Screate_simple(1, &block_dim, NULL)) < 0)
+            goto error;
+        *mspace = owned[1];
+    }
+    else
+        *mspace = mem_space_id;
+
+    if (h5d_mem_space_fits(*mspace, n) < 0)
+        goto error;
+    return 0;
+
+error:
+    if (owned[0] >= 0)
+        H5Sclose(owned[0]);
+    if (owned[1] >= 0)
+        H5Sclose(owned[1]);
+    owned[0] = H5I_INVALID_HID;
+    owned[1] = H5I_INVALID_HID;
+    return -1;
+}
+
+static void
+h5d_ref_spaces_close(hid_t owned[2])
+{
+    if (owned[0] >= 0)
+        H5Sclose(owned[0]);
+    if (owned[1] >= 0)
+        H5Sclose(owned[1]);
+}
+
 /****if* H5Df/h5dwrite_ref_reg_c
  * NAME
  *  h5dwrite_ref_reg_c
@@ -44,42 +146,34 @@ h5dwrite_ref_reg_c(hid_t_f *dset_id, hid_t_f *mem_type_id, hid_t_f *mem_space_id
 {
     int              ret_value = -1;
     herr_t           ret;
-    hid_t            c_dset_id;
-    hid_t            c_mem_type_id;
-    hid_t            c_mem_space_id;
-    hid_t            c_file_space_id;
-    hid_t            c_xfer_prp;
+    hid_t            c_mspace;
+    hid_t            c_fspace;
+    hid_t            owned[2];
     hdset_reg_ref_t *buf_c = NULL;
-    unsigned int     i, n;
+    hsize_t          i, n;
 
-    n = (unsigned int)*dims;
-    /*
-     * Define transfer property
-     */
-    c_xfer_prp = (hid_t)*xfer_prp;
+    n = (hsize_t)*dims;
+
+    if (h5d_ref_spaces_bind((hid_t)*dset_id, (hid_t)*mem_space_id, (hid_t)*file_space_id, n, &c_mspace,
+                            &c_fspace, owned) < 0)
+        return ret_value;
 
     /*
      * Allocate temporary buffer and copy references from Fortran.
      */
-    buf_c = (hdset_reg_ref_t *)malloc(sizeof(hdset_reg_ref_t) * n);
-    if (buf_c != NULL) {
-        for (i = 0; i < n; i++) {
-            memcpy(&buf_c[i], buf, H5R_DSET_REG_REF_BUF_SIZE);
-            buf = buf + REF_REG_BUF_LEN_F;
-        }
-    }
-    else
+    buf_c = (hdset_reg_ref_t *)calloc((size_t)n, sizeof(hdset_reg_ref_t));
+    if (buf_c == NULL) {
+        h5d_ref_spaces_close(owned);
         return ret_value;
+    }
+    for (i = 0; i < n; i++) {
+        memcpy(&buf_c[i], buf, H5R_DSET_REG_REF_BUF_SIZE);
+        buf = buf + REF_REG_BUF_LEN_F;
+    }
 
-    /*
-     * Call H5Dwrite function.
-     */
-    c_dset_id       = (hid_t)*dset_id;
-    c_mem_type_id   = (hid_t)*mem_type_id;
-    c_mem_space_id  = (hid_t)*mem_space_id;
-    c_file_space_id = (hid_t)*file_space_id;
-    ret             = H5Dwrite(c_dset_id, c_mem_type_id, c_mem_space_id, c_file_space_id, c_xfer_prp, buf_c);
+    ret = H5Dwrite((hid_t)*dset_id, (hid_t)*mem_type_id, c_mspace, c_fspace, (hid_t)*xfer_prp, buf_c);
     free(buf_c);
+    h5d_ref_spaces_close(owned);
     if (ret < 0)
         return ret_value;
     ret_value = 0;
@@ -109,46 +203,99 @@ h5dread_ref_reg_c(hid_t_f *dset_id, hid_t_f *mem_type_id, hid_t_f *mem_space_id,
 /******/
 {
     int              ret_value = -1;
-    herr_t           ret       = -1;
-    hid_t            c_dset_id;
-    hid_t            c_mem_type_id;
-    hid_t            c_mem_space_id;
-    hid_t            c_file_space_id;
-    hid_t            c_xfer_prp;
+    herr_t           ret;
+    hid_t            c_mspace;
+    hid_t            c_fspace;
+    hid_t            owned[2];
     hdset_reg_ref_t *buf_c = NULL;
     hsize_t          i, n;
+
     n = (hsize_t)*dims;
-    /*
-     * Define transfer property
-     */
-    c_xfer_prp = (hid_t)*xfer_prp;
+
+    if (h5d_ref_spaces_bind((hid_t)*dset_id, (hid_t)*mem_space_id, (hid_t)*file_space_id, n, &c_mspace,
+                            &c_fspace, owned) < 0)
+        return ret_value;
 
     /*
      * Allocate temporary buffer.
      */
-    buf_c = (hdset_reg_ref_t *)malloc(sizeof(hdset_reg_ref_t) * (size_t)n);
-    if (buf_c != NULL) {
-        /*
-         * Call H5Dread function.
-         */
-        c_dset_id       = (hid_t)*dset_id;
-        c_mem_type_id   = (hid_t)*mem_type_id;
-        c_mem_space_id  = (hid_t)*mem_space_id;
-        c_file_space_id = (hid_t)*file_space_id;
-        ret = H5Dread(c_dset_id, c_mem_type_id, c_mem_space_id, c_file_space_id, c_xfer_prp, buf_c);
-        if (ret >= 0) {
-            for (i = 0; i < n; i++) {
-                memcpy(buf, &buf_c[i], H5R_DSET_REG_REF_BUF_SIZE);
-                buf = buf + REF_REG_BUF_LEN_F;
-            }
-        }
-        if (buf_c != NULL)
-            free(buf_c);
+    buf_c = (hdset_reg_ref_t *)calloc((size_t)n, sizeof(hdset_reg_ref_t));
+    if (buf_c == NULL) {
+        h5d_ref_spaces_close(owned);
+        return ret_value;
     }
+
+    ret = H5Dread((hid_t)*dset_id, (hid_t)*mem_type_id, c_mspace, c_fspace, (hid_t)*xfer_prp, buf_c);
+    if (ret >= 0) {
+        for (i = 0; i < n; i++) {
+            memcpy(buf, &buf_c[i], H5R_DSET_REG_REF_BUF_SIZE);
+            buf = buf + REF_REG_BUF_LEN_F;
+        }
+    }
+    free(buf_c);
+    h5d_ref_spaces_close(owned);
     if (ret < 0)
         return ret_value;
     ret_value = 0;
     return ret_value;
+}
+
+/****if* H5Df/h5dwrite_ref_obj_c
+ * NAME
+ *  h5dwrite_ref_obj_c
+ * PURPOSE
+ *  Call H5Dwrite to write a dataset of object references from a caller
+ *  buffer of dims(1) elements
+ * RETURNS
+ *  0 on success, -1 on failure
+ * SOURCE
+ */
+int_f
+h5dwrite_ref_obj_c(hid_t_f *dset_id, hid_t_f *mem_type_id, hid_t_f *mem_space_id, hid_t_f *file_space_id,
+                   hid_t_f *xfer_prp, void *buf, hsize_t_f *dims)
+/******/
+{
+    herr_t ret;
+    hid_t  c_mspace;
+    hid_t  c_fspace;
+    hid_t  owned[2];
+
+    if (h5d_ref_spaces_bind((hid_t)*dset_id, (hid_t)*mem_space_id, (hid_t)*file_space_id, (hsize_t)*dims,
+                            &c_mspace, &c_fspace, owned) < 0)
+        return -1;
+
+    ret = H5Dwrite((hid_t)*dset_id, (hid_t)*mem_type_id, c_mspace, c_fspace, (hid_t)*xfer_prp, buf);
+    h5d_ref_spaces_close(owned);
+    return ret < 0 ? -1 : 0;
+}
+
+/****if* H5Df/h5dread_ref_obj_c
+ * NAME
+ *  h5dread_ref_obj_c
+ * PURPOSE
+ *  Call H5Dread to read a dataset of object references into a caller
+ *  buffer of dims(1) elements
+ * RETURNS
+ *  0 on success, -1 on failure
+ * SOURCE
+ */
+int_f
+h5dread_ref_obj_c(hid_t_f *dset_id, hid_t_f *mem_type_id, hid_t_f *mem_space_id, hid_t_f *file_space_id,
+                  hid_t_f *xfer_prp, void *buf, hsize_t_f *dims)
+/******/
+{
+    herr_t ret;
+    hid_t  c_mspace;
+    hid_t  c_fspace;
+    hid_t  owned[2];
+
+    if (h5d_ref_spaces_bind((hid_t)*dset_id, (hid_t)*mem_space_id, (hid_t)*file_space_id, (hsize_t)*dims,
+                            &c_mspace, &c_fspace, owned) < 0)
+        return -1;
+
+    ret = H5Dread((hid_t)*dset_id, (hid_t)*mem_type_id, c_mspace, c_fspace, (hid_t)*xfer_prp, buf);
+    h5d_ref_spaces_close(owned);
+    return ret < 0 ? -1 : 0;
 }
 
 /****if* H5Df/h5dget_type_c
