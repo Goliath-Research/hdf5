@@ -468,9 +468,12 @@ H5G__ent_debug(const H5G_entry_t *ent, FILE *stream, int indent, int fwidth, con
             fprintf(stream, "%*s%-*s %lu\n", nested_indent, "", nested_fwidth,
                     "Link value offset:", (unsigned long)(ent->cache.slink.lval_offset));
             if (heap) {
-                lval = (const char *)H5HL_offset_into(heap, ent->cache.slink.lval_offset);
-                fprintf(stream, "%*s%-*s %s\n", nested_indent, "", nested_fwidth,
-                        "Link value:", (lval == NULL) ? "" : lval);
+                size_t lval_len = 0;
+
+                if (NULL != (lval = (const char *)H5HL_offset_into(heap, ent->cache.slink.lval_offset)))
+                    lval_len = strnlen(lval, H5HL_heap_get_size(heap) - ent->cache.slink.lval_offset);
+                fprintf(stream, "%*s%-*s %.*s\n", nested_indent, "", nested_fwidth,
+                        "Link value:", (int)MIN(lval_len, INT_MAX), (lval == NULL) ? "" : lval);
             } /* end if */
             else
                 fprintf(stream, "%*s%-*s\n", nested_indent, "", nested_fwidth,

@@ -217,8 +217,11 @@ H5G__node_debug_key(FILE *stream, int indent, int fwidth, const void *_key, cons
 
         fprintf(stream, "%*s%-*s ", indent, "", fwidth, "Name:");
 
-        if ((s = (const char *)H5HL_offset_into(udata->heap, key->offset)) != NULL)
-            fprintf(stream, "%s\n", s);
+        if ((s = (const char *)H5HL_offset_into(udata->heap, key->offset)) != NULL) {
+            size_t len = strnlen(s, H5HL_heap_get_size(udata->heap) - key->offset);
+
+            fprintf(stream, "%.*s\n", (int)MIN(len, INT_MAX), s);
+        }
     } /* end if */
     else
         fprintf(stream, "%*s%-*s ", indent, "", fwidth, "Cannot get name; heap address not specified\n");
@@ -1442,8 +1445,12 @@ H5G_node_debug(H5F_t *f, haddr_t addr, FILE *stream, int indent, int fwidth, had
             if (heap) {
                 const char *s = (const char *)H5HL_offset_into(heap, sn->entry[u].name_off);
 
-                if (s)
-                    fprintf(stream, "%*s%-*s `%s'\n", indent, "", fwidth, "Name:", s);
+                if (s) {
+                    size_t len = strnlen(s, H5HL_heap_get_size(heap) - sn->entry[u].name_off);
+
+                    fprintf(stream, "%*s%-*s `%.*s'\n", indent, "", fwidth, "Name:", (int)MIN(len, INT_MAX),
+                            s);
+                }
             } /* end if */
             else
                 fprintf(stream, "%*s%-*s\n", indent, "", fwidth,
