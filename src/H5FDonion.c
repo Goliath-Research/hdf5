@@ -424,7 +424,7 @@ H5FD__onion_sb_decode(H5FD_t *_file, const char *name, const unsigned char *buf)
     assert(file);
     assert(file->original_file);
 
-    if (H5FD_sb_load(file->original_file, name, buf) < 0)
+    if (H5FD_sb_load(file->original_file, name, buf, 0) < 0)
         HGOTO_ERROR(H5E_VFL, H5E_CANTDECODE, FAIL, "unable to decode the superblock in R/W file");
 
 done:

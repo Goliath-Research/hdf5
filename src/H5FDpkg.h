@@ -66,12 +66,23 @@
 /* Whether to ignore file locks when disabled (env var value) */
 H5_DLLVAR htri_t H5FD_ignore_disabled_file_locks_p;
 
+#ifdef H5_HAVE_SUBFILING_VFD
+H5_DLLVAR const H5FD_class_t H5FD_subfiling_g;
+H5_DLLVAR const H5FD_class_t H5FD_ioc_g;
+#endif
+
 /******************************/
 /* Package Private Prototypes */
 /******************************/
 H5_DLL haddr_t H5FD__alloc_real(H5FD_t *file, H5FD_mem_t type, hsize_t size, haddr_t *align_addr,
                                 hsize_t *align_size);
 H5_DLL herr_t  H5FD__free_real(H5FD_t *file, H5FD_mem_t type, haddr_t addr, hsize_t size);
+
+#ifdef H5_HAVE_SUBFILING_VFD
+H5_DLL herr_t H5FD__subfiling_sb_decode_sized(H5FD_t *file, const char *name, const uint8_t *buf,
+                                              size_t buf_size);
+H5_DLL herr_t H5FD__ioc_sb_decode_sized(H5FD_t *file, const char *name, const uint8_t *buf, size_t buf_size);
+#endif
 
 /* Internal VFD init/term routines */
 H5_DLL herr_t H5FD__core_register(void);

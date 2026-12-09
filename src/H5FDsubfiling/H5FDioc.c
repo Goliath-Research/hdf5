@@ -110,7 +110,7 @@ static herr_t H5FD__ioc_write_vector_internal(H5FD_ioc_t *file, uint32_t count, 
 static herr_t H5FD__ioc_read_vector_internal(H5FD_ioc_t *file, uint32_t count, haddr_t addrs[],
                                              size_t sizes[], void *bufs[] /* data_out */);
 
-static const H5FD_class_t H5FD_ioc_g = {
+const H5FD_class_t H5FD_ioc_g = {
     H5FD_CLASS_VERSION,        /* VFD interface version */
     H5_VFD_IOC,                /* value                 */
     H5FD_IOC_NAME,             /* name                  */
@@ -525,7 +525,30 @@ done:
  *-------------------------------------------------------------------------
  */
 static herr_t
-H5FD__ioc_sb_decode(H5FD_t *_file, const char *name, const unsigned char *buf)
+H5FD__ioc_sb_decode(H5FD_t H5_ATTR_UNUSED *_file, const char H5_ATTR_UNUSED *name,
+                    const unsigned char H5_ATTR_UNUSED *buf)
+{
+    herr_t ret_value = SUCCEED;
+
+    FUNC_ENTER_PACKAGE
+
+    HGOTO_ERROR(H5E_VFL, H5E_CANTDECODE, FAIL, "can't decode IOC driver info message without its size");
+
+done:
+    FUNC_LEAVE_NOAPI(ret_value)
+} /* end H5FD__ioc_sb_decode */
+
+/*-------------------------------------------------------------------------
+ * Function:    H5FD__ioc_sb_decode_sized
+ *
+ * Purpose:     Decodes the driver information block, which holds BUF_SIZE
+ *              bytes.
+ *
+ * Return:      Non-negative on success/Negative on failure
+ *-------------------------------------------------------------------------
+ */
+herr_t
+H5FD__ioc_sb_decode_sized(H5FD_t *_file, const char *name, const uint8_t *buf, size_t buf_size)
 {
     subfiling_context_t *sf_context = NULL;
     const uint8_t       *p          = (const uint8_t *)buf;
@@ -540,6 +563,9 @@ H5FD__ioc_sb_decode(H5FD_t *_file, const char *name, const unsigned char *buf)
 
     if (strncmp(name, "IOC", 9))
         HGOTO_ERROR(H5E_VFL, H5E_BADVALUE, FAIL, "invalid driver name in superblock");
+
+    if (NULL == buf || buf_size < (size_t)H5FD__ioc_sb_size(_file))
+        HGOTO_ERROR(H5E_VFL, H5E_OVERFLOW, FAIL, "IOC driver info message is too small");
 
     /* Decode configuration structure magic number */
     UINT32DECODE(p, file->fa.magic);
@@ -578,7 +604,7 @@ H5FD__ioc_sb_decode(H5FD_t *_file, const char *name, const unsigned char *buf)
 
 done:
     FUNC_LEAVE_NOAPI(ret_value)
-} /* end H5FD__ioc_sb_decode */
+} /* end H5FD__ioc_sb_decode_sized */
 
 /*-------------------------------------------------------------------------
  * Function:    H5FD__ioc_fapl_get

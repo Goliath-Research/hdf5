@@ -135,6 +135,10 @@ typedef enum H5FD_subfiling_io_type_t {
  */
 #define H5FD_SUBFILING_MAX_DRV_INFO_SIZE 1024
 
+/* Magic, version, require IOC, stripe size, stripe count and prefix length */
+#define H5FD_SUBFILING_SB_FIXED_SIZE                                                                         \
+    (2 * sizeof(uint32_t) + sizeof(int32_t) + 2 * sizeof(int64_t) + sizeof(uint64_t))
+
 /* Prototypes */
 static herr_t  H5FD__subfiling_term(void);
 static hsize_t H5FD__subfiling_sb_size(H5FD_t *_file);
@@ -220,7 +224,7 @@ static void H5_subfiling_dump_iovecs(subfiling_context_t *sf_context, size_t ior
                                      haddr_t *io_addrs, size_t *io_sizes, H5_flexible_const_ptr_t *io_bufs);
 #endif
 
-static const H5FD_class_t H5FD_subfiling_g = {
+const H5FD_class_t H5FD_subfiling_g = {
     H5FD_CLASS_VERSION,              /* VFD interface version */
     H5_VFD_SUBFILING,                /* value                 */
     H5FD_SUBFILING_NAME,             /* name                  */
@@ -961,11 +965,36 @@ done:
  *-------------------------------------------------------------------------
  */
 static herr_t
-H5FD__subfiling_sb_decode(H5FD_t *_file, const char *name, const unsigned char *buf)
+H5FD__subfiling_sb_decode(H5FD_t H5_ATTR_UNUSED *_file, const char H5_ATTR_UNUSED *name,
+                          const unsigned char H5_ATTR_UNUSED *buf)
+{
+    herr_t ret_value = SUCCEED;
+
+    FUNC_ENTER_PACKAGE
+
+    HGOTO_ERROR(H5E_VFL, H5E_CANTDECODE, FAIL,
+                "can't decode subfiling driver info message without its size");
+
+done:
+    FUNC_LEAVE_NOAPI(ret_value)
+} /* end H5FD__subfiling_sb_decode() */
+
+/*-------------------------------------------------------------------------
+ * Function:    H5FD__subfiling_sb_decode_sized
+ *
+ * Purpose:     Decodes the subfiling configuration information from the
+ *              specified buffer, which holds BUF_SIZE bytes.
+ *
+ * Return:      Non-negative on success/Negative on failure
+ *-------------------------------------------------------------------------
+ */
+herr_t
+H5FD__subfiling_sb_decode_sized(H5FD_t *_file, const char *name, const uint8_t *buf, size_t buf_size)
 {
     subfiling_context_t *sf_context = NULL;
     H5FD_subfiling_t    *file       = (H5FD_subfiling_t *)_file;
     const uint8_t       *p          = (const uint8_t *)buf;
+    size_t               remaining;
     uint64_t             tmpu64;
     int64_t              tmp64;
     int32_t              tmp32;
@@ -984,6 +1013,10 @@ H5FD__subfiling_sb_decode(H5FD_t *_file, const char *name, const unsigned char *
 
     if (strncmp(name, "Subfilin", 9))
         HGOTO_ERROR(H5E_VFL, H5E_BADVALUE, FAIL, "invalid driver name in superblock");
+
+    if (NULL == buf || buf_size < H5FD_SUBFILING_SB_FIXED_SIZE)
+        HGOTO_ERROR(H5E_VFL, H5E_OVERFLOW, FAIL, "subfiling driver info message is too small");
+    remaining = buf_size - H5FD_SUBFILING_SB_FIXED_SIZE;
 
     /* Decode configuration structure magic number */
     UINT32DECODE(p, file->fa.magic);
@@ -1006,6 +1039,10 @@ H5FD__subfiling_sb_decode(H5FD_t *_file, const char *name, const unsigned char *
     /* Decode config file prefix string length */
     UINT64DECODE(p, tmpu64);
 
+    if (tmpu64 > (uint64_t)remaining)
+        HGOTO_ERROR(H5E_VFL, H5E_OVERFLOW, FAIL,
+                    "subfiling config file prefix length exceeds driver info message size");
+
     /* Decode config file prefix string */
     if (tmpu64 > 0) {
         if (!sf_context->config_file_prefix) {
@@ -1020,11 +1057,16 @@ H5FD__subfiling_sb_decode(H5FD_t *_file, const char *name, const unsigned char *
         }
 
         p += tmpu64;
+        remaining -= (size_t)tmpu64;
     }
 
-    if (file->sf_file)
-        if (H5FD_sb_load(file->sf_file, (const char *)p, p + 9) < 0)
+    if (file->sf_file) {
+        if (remaining < 9)
+            HGOTO_ERROR(H5E_VFL, H5E_OVERFLOW, FAIL,
+                        "subfiling driver info message is too small for IOC VFD's superblock information");
+        if (H5FD_sb_load(file->sf_file, (const char *)p, p + 9, remaining - 9) < 0)
             HGOTO_ERROR(H5E_VFL, H5E_CANTDECODE, FAIL, "unable to decode IOC VFD's superblock information");
+    }
 
     /* Validate the decoded configuration */
     if (H5FD__subfiling_validate_config(&file->fa) < 0)
@@ -1043,7 +1085,7 @@ H5FD__subfiling_sb_decode(H5FD_t *_file, const char *name, const unsigned char *
 
 done:
     FUNC_LEAVE_NOAPI(ret_value)
-} /* end H5FD__subfiling_sb_decode() */
+} /* end H5FD__subfiling_sb_decode_sized() */
 
 /*-------------------------------------------------------------------------
  * Function:    H5FD__subfiling_fapl_get
