@@ -894,7 +894,7 @@ H5F__cache_drvrinfo_deserialize(const void *_image, size_t len, void *_udata, bo
     assert(len == (H5F_DRVINFOBLOCK_HDR_SIZE + drvinfo->len));
 
     /* Validate and decode driver information */
-    if (H5FD_sb_load(udata->f->shared->lf, drv_name, image) < 0)
+    if (H5FD_sb_load(udata->f->shared->lf, drv_name, image, drvinfo->len) < 0)
         HGOTO_ERROR(H5E_FILE, H5E_CANTDECODE, NULL, "unable to decode driver information");
 
     /* Sanity check */

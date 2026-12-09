@@ -641,7 +641,7 @@ done:
  *-------------------------------------------------------------------------
  */
 static herr_t
-H5FD__sb_decode(H5FD_t *file, const char *name, const uint8_t *buf)
+H5FD__sb_decode(H5FD_t *file, const char *name, const uint8_t *buf, size_t buf_size)
 {
     herr_t ret_value = SUCCEED; /* Return value */
 
@@ -650,6 +650,22 @@ H5FD__sb_decode(H5FD_t *file, const char *name, const uint8_t *buf)
     /* Sanity checks */
     assert(file);
     assert(file->cls);
+
+#ifdef H5_HAVE_SUBFILING_VFD
+    /* These drivers decode variable-length fields from the block, and the
+     * public sb_decode callback has no way to pass them the block's size.
+     */
+    if (file->cls->sb_decode == H5FD_subfiling_g.sb_decode) {
+        if (H5FD__subfiling_sb_decode_sized(file, name, buf, buf_size) < 0)
+            HGOTO_ERROR(H5E_VFL, H5E_CANTINIT, FAIL, "driver sb_decode request failed");
+        HGOTO_DONE(SUCCEED);
+    }
+    if (file->cls->sb_decode == H5FD_ioc_g.sb_decode) {
+        if (H5FD__ioc_sb_decode_sized(file, name, buf, buf_size) < 0)
+            HGOTO_ERROR(H5E_VFL, H5E_CANTINIT, FAIL, "driver sb_decode request failed");
+        HGOTO_DONE(SUCCEED);
+    }
+#endif
 
     /* Dispatch to driver */
     if (file->cls->sb_decode) {
@@ -677,7 +693,7 @@ done:
  *-------------------------------------------------------------------------
  */
 herr_t
-H5FD_sb_load(H5FD_t *file, const char *name, const uint8_t *buf)
+H5FD_sb_load(H5FD_t *file, const char *name, const uint8_t *buf, size_t buf_size)
 {
     herr_t ret_value = SUCCEED; /* Return value */
 
@@ -696,7 +712,7 @@ H5FD_sb_load(H5FD_t *file, const char *name, const uint8_t *buf)
         HGOTO_ERROR(H5E_VFL, H5E_BADVALUE, FAIL, "multi driver should be used");
 
     /* Decode driver information */
-    if (H5FD__sb_decode(file, name, buf) < 0)
+    if (H5FD__sb_decode(file, name, buf, buf_size) < 0)
         HGOTO_ERROR(H5E_VFL, H5E_CANTDECODE, FAIL, "unable to decode driver information");
 
 done:
