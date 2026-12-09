@@ -10,6 +10,7 @@
  * help@hdfgroup.org.                                                        *
  * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * */
 
+#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -37,6 +38,22 @@
 namespace H5 {
 using std::cerr;
 using std::endl;
+
+namespace {
+// Computes num_elements * type_size, leaving room for a terminating null
+// byte.  Returns false if the result does not fit in a size_t.
+bool
+checked_data_size(hssize_t num_elements, size_t type_size, size_t &data_size)
+{
+    if (num_elements < 0)
+        return false;
+    hsize_t nelmts = static_cast<hsize_t>(num_elements);
+    if (type_size != 0 && nelmts > (static_cast<hsize_t>(SIZE_MAX) - 1) / type_size)
+        return false;
+    data_size = static_cast<size_t>(nelmts * type_size);
+    return true;
+}
+} // namespace
 
 //--------------------------------------------------------------------------
 // Function:    DataSet default constructor
@@ -267,8 +284,10 @@ DataSet::getInMemDataSize() const
     }
 
     // Calculate and return the size of the data
-    // Note that large datasets can overflow a size_t
-    size_t data_size = type_size * static_cast<size_t>(num_elements);
+    size_t data_size;
+    if (!checked_data_size(num_elements, type_size, data_size)) {
+        throw DataSetIException(func, "dataset data size does not fit in size_t");
+    }
 
     return data_size;
 }
@@ -712,9 +731,44 @@ DataSet::p_read_fixed_len(const hid_t mem_type_id, const hid_t mem_space_id, con
                           const hid_t xfer_plist_id, H5std_string &strg) const
 {
     // Only allocate for fixed-len string.
+    const char *func = "DataSet::read";
 
-    // Get the size of the dataset's data
-    size_t data_size = getInMemDataSize();
+    // H5Dread writes elements of the memory datatype into a buffer laid out
+    // by the memory dataspace extent, so size the buffer from those.
+    size_t type_size = H5Tget_size(mem_type_id);
+    if (type_size == 0) {
+        throw DataSetIException(func, "H5Tget_size failed");
+    }
+
+    hssize_t num_elements;
+    bool     explicit_file_space =
+        file_space_id != H5S_ALL && file_space_id != H5S_BLOCK && file_space_id != H5S_PLIST;
+    if (mem_space_id == H5S_BLOCK && explicit_file_space)
+        num_elements = H5Sget_select_npoints(file_space_id);
+    else if (mem_space_id == H5S_ALL && explicit_file_space)
+        num_elements = H5Sget_simple_extent_npoints(file_space_id);
+    else if (mem_space_id == H5S_ALL || mem_space_id == H5S_BLOCK) {
+        // The file selection is the whole dataset or a subset of it taken
+        // from the transfer property list; the full extent bounds both.
+        hid_t space_id = H5Dget_space(id);
+        if (space_id < 0) {
+            throw DataSetIException(func, "H5Dget_space failed");
+        }
+        num_elements = H5Sget_simple_extent_npoints(space_id);
+        if (H5Sclose(space_id) < 0) {
+            throw DataSetIException(func, "H5Sclose failed");
+        }
+    }
+    else
+        num_elements = H5Sget_simple_extent_npoints(mem_space_id);
+    if (num_elements < 0) {
+        throw DataSetIException(func, "unable to get the number of elements to read");
+    }
+
+    size_t data_size;
+    if (!checked_data_size(num_elements, type_size, data_size)) {
+        throw DataSetIException(func, "string data size does not fit in size_t");
+    }
 
     // If there is data, allocate buffer and read it.
     if (data_size > 0) {
