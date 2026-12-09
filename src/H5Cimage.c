@@ -2468,17 +2468,18 @@ H5C__reconstruct_cache_contents(H5F_t *f, H5C_t *cache_ptr)
 
     /* Decode metadata cache image header */
     p = (uint8_t *)cache_ptr->image_buffer;
-    if (H5C__decode_cache_image_header(f, cache_ptr, &p, cache_ptr->image_len + 1) < 0)
+    if (H5C__decode_cache_image_header(f, cache_ptr, &p, cache_ptr->image_len) < 0)
         HGOTO_ERROR(H5E_CACHE, H5E_CANTDECODE, FAIL, "cache image header decode failed");
-    assert((size_t)(p - (uint8_t *)cache_ptr->image_buffer) < cache_ptr->image_len);
+    if ((hsize_t)(p - (const uint8_t *)cache_ptr->image_buffer) >= cache_ptr->image_len)
+        HGOTO_ERROR(H5E_CACHE, H5E_BADSIZE, FAIL, "cache image has no room for entries");
 
     /* The image_data_len and # of entries should be defined now */
     assert(cache_ptr->image_data_len > 0);
     assert(cache_ptr->image_data_len <= cache_ptr->image_len);
     assert(cache_ptr->num_entries_in_image > 0);
 
-    /* Reconstruct entries in image */
-    image_len = cache_ptr->image_len;
+    /* Reconstruct entries in image, bounded by the bytes that follow the header */
+    image_len = cache_ptr->image_len - (hsize_t)(p - (const uint8_t *)cache_ptr->image_buffer);
     for (u = 0; u < cache_ptr->num_entries_in_image; u++) {
 
         /* Create the prefetched entry described by the ith
@@ -2711,8 +2712,8 @@ H5C__reconstruct_cache_entry(const H5F_t *f, H5C_t *cache_ptr, hsize_t *buf_size
 #endif
     bool               file_is_rw;
     const uint8_t     *p;
-    const uint8_t     *p_end     = *buf + *buf_size - 1; /* Pointer to last valid byte in buffer */
-    H5C_cache_entry_t *ret_value = NULL;                 /* Return value */
+    const uint8_t     *p_end;            /* Pointer to last valid byte in buffer */
+    H5C_cache_entry_t *ret_value = NULL; /* Return value */
 
     FUNC_ENTER_PACKAGE
 
@@ -2720,6 +2721,11 @@ H5C__reconstruct_cache_entry(const H5F_t *f, H5C_t *cache_ptr, hsize_t *buf_size
     assert(cache_ptr);
     assert(cache_ptr->num_entries_in_image > 0);
     assert(buf && *buf);
+    assert(buf_size);
+
+    if (*buf_size == 0)
+        HGOTO_ERROR(H5E_CACHE, H5E_OVERFLOW, NULL, "no image bytes left for cache entry");
+    p_end = *buf + *buf_size - 1;
 
     /* Key R/W access off of whether the image will be deleted */
     file_is_rw = cache_ptr->delete_image;
