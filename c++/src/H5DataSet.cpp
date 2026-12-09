@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include "H5Include.h"
 #include "H5Exception.h"
@@ -748,19 +749,56 @@ void
 DataSet::p_read_variable_len(const hid_t mem_type_id, const hid_t mem_space_id, const hid_t file_space_id,
                              const hid_t xfer_plist_id, H5std_string &strg) const
 {
-    // Prepare and call C API to read dataset.
-    char *strg_C;
+    // H5Dread lays the elements out in memory by the memory dataspace, which
+    // defaults to the file dataspace and then to the dataset's own dataspace.
+    hid_t buf_space_id = mem_space_id;
+    hid_t own_space_id = H5I_INVALID_HID;
+    if (buf_space_id == H5S_ALL)
+        buf_space_id = file_space_id;
+    if (buf_space_id == H5S_ALL) {
+        own_space_id = H5Dget_space(id);
+        if (own_space_id < 0)
+            throw DataSetIException("DataSet::read", "H5Dget_space failed");
+        buf_space_id = own_space_id;
+    }
 
-    // Read dataset, no allocation for variable-len string; C library will
-    herr_t ret_value = H5Dread(id, mem_type_id, mem_space_id, file_space_id, xfer_plist_id, &strg_C);
+    // H5Dread stores one pointer per element and leaves the buffer untouched
+    // when there are no elements, so the buffer must hold every element and
+    // start out null.
+    hssize_t npoints = H5Sget_simple_extent_npoints(buf_space_id);
+    if (npoints < 0) {
+        if (own_space_id >= 0)
+            H5Sclose(own_space_id);
+        throw DataSetIException("DataSet::read", "H5Sget_simple_extent_npoints failed");
+    }
+    std::vector<char *> strg_C(npoints > 0 ? static_cast<size_t>(npoints) : 1, static_cast<char *>(NULL));
 
-    if (ret_value < 0) {
+    if (H5Dread(id, mem_type_id, mem_space_id, file_space_id, xfer_plist_id, strg_C.data()) < 0) {
+        if (own_space_id >= 0)
+            H5Sclose(own_space_id);
         throw DataSetIException("DataSet::read", "H5Dread failed for variable length string");
     }
 
-    // Get string from the C char* and release resource allocated by C API
-    strg = strg_C;
-    free(strg_C);
+    // A nil string is read back as a null pointer
+    H5std_string result;
+    try {
+        if (strg_C[0] != NULL)
+            result = strg_C[0];
+    }
+    catch (...) {
+        H5Treclaim(mem_type_id, buf_space_id, xfer_plist_id, strg_C.data());
+        if (own_space_id >= 0)
+            H5Sclose(own_space_id);
+        throw;
+    }
+
+    herr_t reclaim_ret = H5Treclaim(mem_type_id, buf_space_id, xfer_plist_id, strg_C.data());
+    if (own_space_id >= 0)
+        H5Sclose(own_space_id);
+    if (reclaim_ret < 0)
+        throw DataSetIException("DataSet::read", "H5Treclaim failed");
+
+    strg.swap(result);
 }
 
 #ifndef DOXYGEN_SHOULD_SKIP_THIS

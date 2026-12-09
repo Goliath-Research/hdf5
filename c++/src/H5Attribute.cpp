@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include "H5Include.h"
 #include "H5Exception.h"
@@ -525,19 +526,43 @@ Attribute::p_read_fixed_len(const DataType &mem_type, H5std_string &strg) const
 void
 Attribute::p_read_variable_len(const DataType &mem_type, H5std_string &strg) const
 {
-    // Prepare and call C API to read attribute.
-    char *strg_C;
+    hid_t space_id = H5Aget_space(id);
+    if (space_id < 0)
+        throw AttributeIException("Attribute::read", "H5Aget_space failed");
 
-    // Read attribute, no allocation for variable-len string; C library will
-    herr_t ret_value = H5Aread(id, mem_type.getId(), &strg_C);
+    // H5Aread stores one pointer per element and leaves the buffer untouched
+    // when there are no elements, so the buffer must hold every element and
+    // start out null.
+    hssize_t npoints = H5Sget_simple_extent_npoints(space_id);
+    if (npoints < 0) {
+        H5Sclose(space_id);
+        throw AttributeIException("Attribute::read", "H5Sget_simple_extent_npoints failed");
+    }
+    std::vector<char *> strg_C(npoints > 0 ? static_cast<size_t>(npoints) : 1, static_cast<char *>(NULL));
 
-    if (ret_value < 0) {
+    if (H5Aread(id, mem_type.getId(), strg_C.data()) < 0) {
+        H5Sclose(space_id);
         throw AttributeIException("Attribute::read", "H5Aread failed");
     }
 
-    // Get string from the C char* and release resource allocated by C API
-    strg = strg_C;
-    free(strg_C);
+    // A nil string is read back as a null pointer
+    H5std_string result;
+    try {
+        if (strg_C[0] != NULL)
+            result = strg_C[0];
+    }
+    catch (...) {
+        H5Treclaim(mem_type.getId(), space_id, H5P_DEFAULT, strg_C.data());
+        H5Sclose(space_id);
+        throw;
+    }
+
+    herr_t reclaim_ret = H5Treclaim(mem_type.getId(), space_id, H5P_DEFAULT, strg_C.data());
+    H5Sclose(space_id);
+    if (reclaim_ret < 0)
+        throw AttributeIException("Attribute::read", "H5Treclaim failed");
+
+    strg.swap(result);
 }
 
 #ifndef DOXYGEN_SHOULD_SKIP_THIS
